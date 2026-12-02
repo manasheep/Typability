@@ -171,6 +171,7 @@ function App () {
                                 useMenu={false}
                                 useSlash={settings.slash}
                                 content={content}
+                                documentPath={filePath}
                                 onMarkdownUpdated={(markdown) => {
                                     setContent(markdown);
                                 }}

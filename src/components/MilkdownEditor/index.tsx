@@ -25,12 +25,14 @@ import { splitEditing, splitEditingCtx, ToggleSplitEditing } from '@milkdown-lab
 import enhanceLinkTooltip from '../../utils/linkTooltip';
 import { findHighlightPlugin } from '../../utils/findHighlight';
 import attachSplitScrollSync from '../../utils/splitScrollSync';
+import { resolveMarkdownImageSource } from '../../utils/markdownImages';
 
 interface MilkdownEditor {
     content: string;
     useMenu?: boolean;
     useSlash?: boolean;
     twoColumnEditor?: boolean;
+    documentPath: string | null;
     syntaxOption?: keyof typeof syntaxMap;
     theme?: keyof typeof themeMap;
     onMarkdownUpdated?: (markdown: string, prevMarkdown: string | null) => void;
@@ -70,7 +72,8 @@ const MilkdownEditor: React.FC<MilkdownEditor> = forwardRef<Editor, MilkdownEdit
     theme = 'nord',
     onMarkdownUpdated,
     onContentLoaded,
-    twoColumnEditor = false
+    twoColumnEditor = false,
+    documentPath
 }, ref) => {
     // Keep the latest callbacks, the editor is created only once
     const callbacks = useRef({ onMarkdownUpdated, onContentLoaded });
@@ -169,6 +172,83 @@ const MilkdownEditor: React.FC<MilkdownEditor> = forwardRef<Editor, MilkdownEdit
 
         return () => clearTimeout(timer);
     }, [twoColumnEditor, loading]);
+
+    // Resolve local image URLs relative to the markdown file without changing
+    // the ProseMirror node attributes that are serialized back to markdown.
+    useEffect(() => {
+        if (loading) return;
+
+        const instance = getInstance();
+        if (!instance) return;
+
+        const container = instance.ctx.get(editorViewCtx).dom;
+        const imageStates = new WeakMap<HTMLImageElement, {
+            source: string;
+            renderedSource: string;
+            version: number;
+        }>();
+
+        const updateImage = async (image: HTMLImageElement, force = false) => {
+            const attribute = image.getAttribute('src');
+            if (attribute === null) return;
+
+            const previous = imageStates.get(image);
+            const source = force
+                ? image.dataset.markdownImageSource ?? previous?.source ?? attribute
+                : attribute === previous?.renderedSource
+                    ? previous.source
+                    : attribute;
+            image.dataset.markdownImageSource = source;
+            const version = (previous?.version ?? 0) + 1;
+            imageStates.set(image, {
+                source,
+                renderedSource: previous?.renderedSource ?? attribute,
+                version
+            });
+
+            if (!force && attribute === previous?.renderedSource) return;
+
+            try {
+                const renderedSource = await resolveMarkdownImageSource(documentPath, source);
+                const current = imageStates.get(image);
+                if (!current || current.version !== version) return;
+
+                image.setAttribute('src', renderedSource);
+                imageStates.set(image, { source, renderedSource, version });
+            } catch (error) {
+                console.error('Failed to resolve markdown image source', source, error);
+            }
+        };
+
+        const updateImagesIn = (node: Node) => {
+            if (node instanceof HTMLImageElement) {
+                void updateImage(node);
+                return;
+            }
+            if (node instanceof Element) {
+                node.querySelectorAll('img').forEach((image) => void updateImage(image));
+            }
+        };
+
+        container.querySelectorAll('img').forEach((image) => void updateImage(image, true));
+        const observer = new MutationObserver((mutations) => {
+            for (const mutation of mutations) {
+                if (mutation.type === 'attributes' && mutation.target instanceof HTMLImageElement) {
+                    void updateImage(mutation.target);
+                    continue;
+                }
+                mutation.addedNodes.forEach(updateImagesIn);
+            }
+        });
+        observer.observe(container, {
+            subtree: true,
+            childList: true,
+            attributes: true,
+            attributeFilter: ['src']
+        });
+
+        return () => observer.disconnect();
+    }, [loading, documentPath]);
 
     // Keep both panes of the two-column editor scrolled to the same place
     useEffect(() => {
